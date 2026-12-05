@@ -18,6 +18,7 @@ from .config import Settings
 from .executor import (
     JobCancelledError,
     JobExecutionContext,
+    ParquetFileReplacedError,
     SpillLimitExceededError,
     cleanup_spill_dir,
     parquet_files_for_range,
@@ -208,6 +209,13 @@ class JobManager:
                 f"fit. DuckDB: {exc}"
             )
             job.message = "spill limit exceeded"
+        except ParquetFileReplacedError as exc:
+            # Same-named Parquet was atomically swapped (or the pinned version
+            # became unreadable). Sort and enrichment must share one version,
+            # so the job fails and the result endpoint withholds all rows.
+            job.status = JobStatus.FAILED
+            job.error = f"parquet version mismatch: {exc}"
+            job.message = "source parquet file replaced during job"
         except Exception as exc:  # genuine bug / IO error
             job.status = JobStatus.FAILED
             job.error = f"{type(exc).__name__}: {exc}"

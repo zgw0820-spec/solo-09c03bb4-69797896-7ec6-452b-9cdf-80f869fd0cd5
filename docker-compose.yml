@@ -1,9 +1,10 @@
 services:
   # One-shot sample-data generator: 5 days x 300k rows of gateway slow
-  # requests, fat enough that sorting spills past a 128MB DuckDB memory limit.
+  # requests with long (~300-1000 char) paths and a ~1KB payload column,
+  # plus deterministic tie-break / duplicate-request-id anchor rows.
   datagen:
     build: .
-    command: ["python", "scripts/gen_data.py", "--days", "5", "--rows-per-day", "300000", "--out", "/data"]
+    command: ["python", "scripts/gen_data.py", "--days", "5", "--rows-per-day", "300000", "--start", "2026-12-01", "--out", "/data"]
     volumes:
       - ./data:/data
 
@@ -19,13 +20,47 @@ services:
       SPILL_DIR: /spill
       # Shared spill disk budget for ALL concurrent jobs.
       TOTAL_SPILL_LIMIT: 512MB
-      # Per-connection DuckDB memory cap; sorting past this spills to /spill.
+      # Per-connection DuckDB memory cap; the narrow sort stays small, but the
+      # cap still forces spill for oversized ranges / tight budgets.
       DUCKDB_MEMORY_LIMIT: 128MB
       DUCKDB_THREADS: "2"
       MAX_RESULT_ROWS: "10000"
       JOB_TTL_SECONDS: "3600"
     volumes:
       - ./data:/data:ro
+      - spill:/spill
+
+  # Optional one-shot tool: drives the atomic file-replacement scenario against
+  # the running api. Mounts ./data read-write (it performs the same-named
+  # atomic swap) and the spill volume (to synchronize with snapshot pinning).
+  # Run with:  docker compose run --rm swapcheck
+  swapcheck:
+    build: .
+    profiles: ["tools"]
+    depends_on:
+      api:
+        condition: service_started
+    command:
+      - python
+      - scripts/swap_check.py
+      - --base-url
+      - http://api:8000
+      - --data-dir
+      - /data
+      - --spill-dir
+      - /spill
+      - --start
+      - "2026-12-01"
+      - --end
+      - "2026-12-05"
+      - --swap-day
+      - "2026-12-05"
+      - --max-spill
+      - 128MB
+      - --attempts
+      - "3"
+    volumes:
+      - ./data:/data
       - spill:/spill
 
 volumes:
